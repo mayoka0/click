@@ -379,14 +379,48 @@ def test_full_source(runner, shell):
 
 
 def test_full_source_powershell(runner):
-    # The PowerShell source script sets the completion env var via
-    # `$env:_CLI_COMPLETE = 'powershell_complete'`, so the substring
-    # `_CLI_COMPLETE=powershell_complete` used by test_full_source above
-    # is not present. Assert on the PowerShell-specific markers instead.
     cli = Group("cli", commands=[Command("a"), Command("b")])
-    result = runner.invoke(cli, env={"_CLI_COMPLETE": "powershell_source"})
-    assert "Register-ArgumentCompleter" in result.output
-    assert "powershell_complete" in result.output
+    result = runner.invoke(
+        cli, prog_name="my cli", env={"_MY CLI_COMPLETE": "powershell_source"}
+    )
+    assert result.exit_code == 0
+    assert "Register-ArgumentCompleter -Native -CommandName 'my cli'" in result.output
+    assert "${env:_MY CLI_COMPLETE} = 'powershell_complete'" in result.output
+    assert "& 'my cli' 2>$null" in result.output
+
+
+def test_powershell_source_escapes_program_name():
+    prog_name = r"C:\Tools\O'Brien $cli’.exe"
+    comp = PowerShellComplete(Command("cli"), {}, prog_name, "_CLI_COMPLETE")
+    quoted = r"'C:\Tools\O''Brien $cli’’.exe'"
+    source = comp.source()
+    assert f"-CommandName {quoted} -ScriptBlock" in source
+    assert f"& {quoted} 2>$null" in source
+
+
+def test_powershell_completion_preserves_windows_paths(monkeypatch):
+    monkeypatch.setenv("COMP_WORDS", r"mycli sub C:\Users\ann\doc C:\Temp\\")
+    monkeypatch.setenv("COMP_CWORD", "3")
+    comp = PowerShellComplete(Command("mycli"), {}, "mycli", "_MYCLI_COMPLETE")
+    assert comp.get_completion_args() == (["sub", r"C:\Users\ann\doc"], r"C:\Temp\\")
+
+
+@pytest.mark.parametrize(
+    ("words", "args", "incomplete"),
+    [
+        (r"mycli C:\Program` Files\do", [], r"C:\Program Files\do"),
+        ("mycli 'O''Brien` dir' \"in`\"com", ["O'Brien` dir"], 'in"com'),
+        ("mycli '' 'my file", [""], "my file"),
+        ('mycli "a""b"', [], 'a"b'),
+        (r"mycli 'C:\Program Files'\do", [r"C:\Program Files"], r"\do"),
+        (r"mycli C:\'Program Files'\do", [], r"C:\Program Files\do"),
+    ],
+)
+def test_powershell_completion_quotes(monkeypatch, words, args, incomplete):
+    monkeypatch.setenv("COMP_WORDS", words)
+    monkeypatch.setenv("COMP_CWORD", str(len(args) + 1))
+    comp = PowerShellComplete(Command("mycli"), {}, "mycli", "_MYCLI_COMPLETE")
+    assert comp.get_completion_args() == (args, incomplete)
 
 
 @pytest.mark.parametrize(

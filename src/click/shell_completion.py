@@ -207,19 +207,20 @@ complete --no-files --command %(prog_name)s --arguments \
 
 # Compatible with Windows PowerShell 5.1+ and PowerShell (pwsh) 7+.
 # Uses Register-ArgumentCompleter -Native, which receives the command AST
-# as parsed by PowerShell. The command text is forwarded verbatim through
-# COMP_WORDS so the Python side can reuse the same shlex-based splitting
-# used by the bash/zsh completers.
+# as parsed by PowerShell. Forward the text starting at the command name,
+# so the invocation operator (& or .) doesn't count as an argument.
 _SOURCE_POWERSHELL = """\
 Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
-    $prev_complete = $env:%(complete_var)s
+    $prev_complete = ${env:%(complete_var)s}
     $prev_words = $env:COMP_WORDS
     $prev_cword = $env:COMP_CWORD
 
-    $env:%(complete_var)s = 'powershell_complete'
-    $env:COMP_WORDS = $commandAst.ToString()
+    ${env:%(complete_var)s} = 'powershell_complete'
+    $commandStart = $commandAst.CommandElements[0].Extent.StartOffset
+    $env:COMP_WORDS = $commandAst.ToString().Substring(
+        $commandStart - $commandAst.Extent.StartOffset)
     if ($wordToComplete) {
         $env:COMP_CWORD = $commandAst.CommandElements.Count - 1
     } else {
@@ -229,7 +230,7 @@ Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
     try {
         $response = & %(prog_name)s 2>$null
     } finally {
-        $env:%(complete_var)s = $prev_complete
+        ${env:%(complete_var)s} = $prev_complete
         $env:COMP_WORDS = $prev_words
         $env:COMP_CWORD = $prev_cword
     }
@@ -266,6 +267,10 @@ Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
     }
 }
 """
+
+# PowerShell also recognizes typographic quotes as string delimiters.
+_POWERSHELL_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+_POWERSHELL_DOUBLE_QUOTES = '"\u201c\u201d\u201e'
 
 
 class _SourceVarsDict(t.TypedDict):
@@ -522,8 +527,17 @@ class PowerShellComplete(ShellComplete):
     name: t.ClassVar[str] = "powershell"
     source_template: t.ClassVar[str] = _SOURCE_POWERSHELL
 
+    def source_vars(self) -> _SourceVarsDict:
+        values = super().source_vars()
+        prog_name = re.sub(
+            f"[{_POWERSHELL_SINGLE_QUOTES}]", r"\g<0>\g<0>", self.prog_name
+        )
+        values["prog_name"] = f"'{prog_name}'"
+        values["complete_var"] = re.sub(r"[`{}]", r"`\g<0>", self.complete_var)
+        return values
+
     def get_completion_args(self) -> tuple[list[str], str]:
-        cwords = split_arg_string(os.environ["COMP_WORDS"])
+        cwords = _split_powershell_arg_string(os.environ["COMP_WORDS"])
         cword = int(os.environ["COMP_CWORD"])
         args = cwords[1:cword]
 
@@ -632,6 +646,60 @@ def split_arg_string(string: str) -> list[str]:
         out.append(lex.token)
 
     return out
+
+
+def _split_powershell_arg_string(string: str) -> list[str]:
+    """Split simple PowerShell arguments, including an unfinished final word."""
+    args: list[str] = []
+    word: list[str] | None = None
+    quotes = ""
+    standalone_quote = False
+    index = 0
+
+    while index < len(string):
+        char = string[index]
+        index += 1
+
+        if not quotes and char.isspace():
+            if word is not None:
+                args.append("".join(word))
+                word = None
+
+            continue
+
+        if word is None:
+            word = []
+            standalone_quote = (
+                char in _POWERSHELL_SINGLE_QUOTES or char in _POWERSHELL_DOUBLE_QUOTES
+            )
+
+        if char == "`" and quotes != _POWERSHELL_SINGLE_QUOTES and index < len(string):
+            word.append(string[index])
+            index += 1
+        elif quotes:
+            if char not in quotes:
+                word.append(char)
+            elif index < len(string) and string[index] in quotes:
+                word.append(string[index])
+                index += 1
+            else:
+                quotes = ""
+
+                # A word beginning with a quote ends at the closing quote.
+                if standalone_quote:
+                    args.append("".join(word))
+                    word = None
+        elif char in _POWERSHELL_SINGLE_QUOTES:
+            quotes = _POWERSHELL_SINGLE_QUOTES
+        elif char in _POWERSHELL_DOUBLE_QUOTES:
+            quotes = _POWERSHELL_DOUBLE_QUOTES
+        else:
+            word.append(char)
+
+    if word is not None:
+        args.append("".join(word))
+
+    return args
 
 
 def _is_incomplete_argument(ctx: Context, param: Parameter) -> bool:
