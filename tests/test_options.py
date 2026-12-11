@@ -1279,6 +1279,37 @@ def test_missing_envvar(runner):
     assert "Error: Missing option '--foo'." in result.output
 
 
+def test_missing_auto_envvar(runner):
+    @click.command(context_settings={"auto_envvar_prefix": "MYAPP"})
+    @click.option("--port", type=int, required=True, show_envvar=True)
+    def cli(port):
+        pass
+
+    result = runner.invoke(cli, env={"MYAPP_PORT": None})
+    assert result.exit_code == 2
+    assert "Error: Missing option '--port' (env var: 'MYAPP_PORT')." in result.output
+
+
+def test_invalid_subcommand_auto_envvar(runner):
+    @click.group(context_settings={"auto_envvar_prefix": "MYAPP"})
+    def cli():
+        pass
+
+    @cli.command()
+    @click.option("--port", type=int, required=True, show_envvar=True)
+    def server_config(port):
+        pass
+
+    result = runner.invoke(
+        cli, ["server-config"], env={"MYAPP_SERVER_CONFIG_PORT": "bad"}
+    )
+    assert result.exit_code == 2
+    assert (
+        "Error: Invalid value for '--port' (env var: 'MYAPP_SERVER_CONFIG_PORT'):"
+        " 'bad' is not a valid integer."
+    ) in result.output
+
+
 @pytest.mark.parametrize(
     ("envvar", "expected"),
     [
