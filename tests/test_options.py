@@ -2120,6 +2120,37 @@ def test_default_dual_option_callback(runner, default, args, expected):
 
 
 @pytest.mark.parametrize(
+    ("args", "shared_callback", "expected"),
+    [
+        (["--custom", "bar"], False, "custom=bar\n"),
+        (["--fetch"], False, "resource fetched\ncustom=foo\n"),
+        (["--fetch"], True, "resource fetched\ncustom=foo\n"),
+        (["--custom", "bar", "--fetch"], False, "resource fetched\ncustom=foo\n"),
+        (["--fetch", "--custom", "bar"], False, "custom=bar\n"),
+    ],
+)
+def test_shared_param_flag_callback(runner, args, shared_callback, expected):
+    sentinel = "$_fetch"
+
+    def callback(ctx, param, value):
+        if value is sentinel:
+            click.echo("resource fetched")
+            return "foo"
+
+        return value
+
+    @click.command()
+    @click.option("--custom", "custom", callback=callback if shared_callback else None)
+    @click.option("--fetch", "custom", flag_value=sentinel, callback=callback)
+    def cli(custom):
+        click.echo(f"custom={custom}")
+
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert result.output == expected
+
+
+@pytest.mark.parametrize(
     ("flag_value", "envvar_value", "expected"),
     [
         # The envvar match exactly the flag value and is case-sensitive.

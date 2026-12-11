@@ -2,6 +2,9 @@
 
 Unreleased
 
+- Preserve the callback result of a supplied option when another option sharing
+  its parameter name is omitted. {issue}`2786`
+
 - The old parser, deprecated in 8.2, is removed. {meth}`Command.parse_args`
   parses arguments directly. {issue}`2205`
 

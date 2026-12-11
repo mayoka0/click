@@ -1420,7 +1420,22 @@ class Command:
             if (v := values.get(param.name))
         }
 
+        provided_option_names = {
+            param.name
+            for param in param_order
+            if param.name in opts and isinstance(param, Option) and param.expose_value
+        }
+
         for param in iter_params_for_processing(param_order, params):
+            # An omitted option must not reprocess another option's command-line value.
+            if (
+                param.name in provided_option_names
+                and isinstance(param, Option)
+                and param.expose_value
+                and param not in param_order
+            ):
+                continue
+
             args = param.handle_parse_result(ctx, opts, args)[1]
 
         # We now have all parameters' values into `ctx.params`, but the data may contain
